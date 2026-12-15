@@ -30,10 +30,12 @@ use windows_sys::{
                 CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
                 TH32CS_SNAPPROCESS,
             },
+            RemoteDesktop::ProcessIdToSessionId,
             Threading::{
-                CreateProcessWithTokenW, GetCurrentProcess, GetCurrentProcessId, OpenProcess,
-                OpenProcessToken, TerminateProcess, PROCESS_INFORMATION, PROCESS_QUERY_INFORMATION,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW,
+                CreateProcessW, CreateProcessWithTokenW, GetCurrentProcess, GetCurrentProcessId,
+                OpenProcess, OpenProcessToken, TerminateProcess, PROCESS_INFORMATION,
+                PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+                STARTUPINFOW,
             },
         },
         UI::{
@@ -358,7 +360,7 @@ unsafe fn run_as_user(program: &str, arguments: &str) -> bool {
 
     let hwnd = GetShellWindow();
     if hwnd.is_null() {
-        return false;
+        return is_in_session_zero() && create_process(program, arguments);
     }
 
     let mut process_id = 0;
@@ -410,12 +412,7 @@ unsafe fn run_as_user(program: &str, arguments: &str) -> bool {
     let handle_new_token = OwnedHandle::new(handle_new_token);
 
     let program_wide = encode_utf16(program);
-    let mut command_line = "\"".to_owned() + program + "\"";
-    if !arguments.is_empty() {
-        command_line.push(' ');
-        command_line.push_str(arguments);
-    }
-    let mut command_line_wide = encode_utf16(&command_line);
+    let mut command_line_wide = encode_utf16(&command_line(program, arguments));
 
     let startup_info = STARTUPINFOW {
         cb: mem::size_of::<STARTUPINFOW>() as u32,
@@ -444,6 +441,57 @@ unsafe fn run_as_user(program: &str, arguments: &str) -> bool {
     } else {
         false
     }
+}
+
+fn is_in_session_zero() -> bool {
+    let mut session_id = 0;
+    let success = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session_id) };
+    success != FALSE && session_id == 0
+}
+
+fn create_process(program: &str, arguments: &str) -> bool {
+    let program_wide = encode_utf16(program);
+    let mut command_line_wide = encode_utf16(&command_line(program, arguments));
+
+    let startup_info = STARTUPINFOW {
+        cb: mem::size_of::<STARTUPINFOW>() as u32,
+        ..unsafe { mem::zeroed() }
+    };
+    let mut process_info: PROCESS_INFORMATION = unsafe { mem::zeroed() };
+
+    let success = unsafe {
+        CreateProcessW(
+            program_wide.as_ptr(),
+            command_line_wide.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            FALSE,
+            0,
+            ptr::null(),
+            ptr::null(),
+            &startup_info,
+            &mut process_info,
+        )
+    };
+
+    if success != FALSE {
+        unsafe {
+            CloseHandle(process_info.hProcess);
+            CloseHandle(process_info.hThread);
+        }
+        true
+    } else {
+        false
+    }
+}
+
+fn command_line(program: &str, arguments: &str) -> String {
+    let mut command_line = "\"".to_owned() + program + "\"";
+    if !arguments.is_empty() {
+        command_line.push(' ');
+        command_line.push_str(arguments);
+    }
+    command_line
 }
 
 fn encode_utf16(value: &str) -> Vec<u16> {
